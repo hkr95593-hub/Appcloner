@@ -1,0 +1,256 @@
+name: Build App Cloner APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Create project
+        run: |
+          mkdir -p projclone/app/src/main/java/com/appcloner
+          mkdir -p projclone/app/src/main/res/drawable
+          mkdir -p projclone/app/src/main/res/mipmap-anydpi-v26
+          mkdir -p projclone/app/src/main/res/values
+          cat > projclone/app/build.gradle.kts <<'WD_EOF'
+          plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          android {
+              namespace = "com.appcloner"
+              compileSdk = 34
+              defaultConfig { applicationId = "com.appcloner.app"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "1.0" }
+              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          WD_EOF
+          cat > projclone/app/src/main/AndroidManifest.xml <<'WD_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+              <application android:label="نسّاخ التطبيقات" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
+                  android:supportsRtl="true" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          WD_EOF
+          cat > projclone/app/src/main/java/com/appcloner/MainActivity.kt <<'WD_EOF'
+          package com.appcloner
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Intent
+          import android.content.pm.ShortcutInfo
+          import android.content.pm.ShortcutManager
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.Icon
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.BaseAdapter
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ListView
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+              class Item(val label: String, val pkg: String, val icon: Drawable)
+
+              private var items: List<Item> = emptyList()
+              private var pickedBmp: Bitmap? = null
+              private var preview: ImageView? = null
+              private val PICK = 77
+
+              private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val pm = packageManager
+                  val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  items = pm.queryIntentActivities(q, 0)
+                      .map { Item(it.loadLabel(pm).toString(), it.activityInfo.packageName, it.loadIcon(pm)) }
+                      .filter { it.pkg != packageName }
+                      .distinctBy { it.pkg }
+                      .sortedBy { it.label.lowercase() }
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(0, dp(28), 0, 0)
+                  val title = TextView(this)
+                  title.text = "اختر تطبيق لعمل نسخة باسم وصورة جديدة"
+                  title.textSize = 17f
+                  title.setPadding(dp(16), dp(16), dp(16), dp(12))
+                  root.addView(title)
+
+                  val lv = ListView(this)
+                  lv.adapter = object : BaseAdapter() {
+                      override fun getCount() = items.size
+                      override fun getItem(i: Int): Any = items[i]
+                      override fun getItemId(i: Int) = i.toLong()
+                      override fun getView(i: Int, v: View?, p: ViewGroup?): View {
+                          val it = items[i]
+                          val row = LinearLayout(this@MainActivity)
+                          row.orientation = LinearLayout.HORIZONTAL
+                          row.gravity = Gravity.CENTER_VERTICAL
+                          row.setPadding(dp(16), dp(10), dp(16), dp(10))
+                          val iv = ImageView(this@MainActivity)
+                          iv.setImageDrawable(it.icon)
+                          row.addView(iv, LinearLayout.LayoutParams(dp(44), dp(44)))
+                          val tv = TextView(this@MainActivity)
+                          tv.text = it.label
+                          tv.textSize = 16f
+                          tv.setPadding(dp(14), 0, dp(14), 0)
+                          row.addView(tv)
+                          return row
+                      }
+                  }
+                  lv.setOnItemClickListener { _, _, i, _ -> ask(items[i]) }
+                  root.addView(lv, LinearLayout.LayoutParams(-1, -1))
+                  setContentView(root)
+              }
+
+              private fun ask(item: Item) {
+                  pickedBmp = null
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.gravity = Gravity.CENTER_HORIZONTAL
+                  box.setPadding(dp(20), dp(16), dp(20), dp(4))
+
+                  val name = EditText(this)
+                  name.setText(item.label)
+                  name.hint = "الاسم الجديد"
+                  name.inputType = InputType.TYPE_CLASS_TEXT
+                  box.addView(name, LinearLayout.LayoutParams(-1, -2))
+
+                  val pv = ImageView(this)
+                  pv.setImageDrawable(item.icon)
+                  preview = pv
+                  val lp = LinearLayout.LayoutParams(dp(96), dp(96))
+                  lp.topMargin = dp(16)
+                  box.addView(pv, lp)
+
+                  val pick = Button(this)
+                  pick.text = "اختر صورة من المعرض"
+                  pick.setOnClickListener {
+                      val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                      i.addCategory(Intent.CATEGORY_OPENABLE)
+                      i.type = "image/*"
+                      startActivityForResult(i, PICK)
+                  }
+                  box.addView(pick)
+
+                  AlertDialog.Builder(this)
+                      .setTitle("نسخة من " + item.label)
+                      .setView(box)
+                      .setNegativeButton("إلغاء", null)
+                      .setPositiveButton("إنشاء") { _, _ ->
+                          val n = name.text.toString().trim().ifEmpty { item.label }
+                          create(item, n)
+                      }
+                      .show()
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+                  super.onActivityResult(req, res, data)
+                  if (req != PICK || res != RESULT_OK) return
+                  val uri = data?.data ?: return
+                  try {
+                      val src = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return
+                      val s = minOf(src.width, src.height)
+                      val sq = Bitmap.createBitmap(src, (src.width - s) / 2, (src.height - s) / 2, s, s)
+                      pickedBmp = Bitmap.createScaledBitmap(sq, 192, 192, true)
+                      preview?.setImageBitmap(pickedBmp)
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "ما قدرت أفتح الصورة", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun toBmp(d: Drawable): Bitmap {
+                  val bm = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+                  val c = Canvas(bm)
+                  d.setBounds(0, 0, 192, 192)
+                  d.draw(c)
+                  return bm
+              }
+
+              private fun create(item: Item, name: String) {
+                  val sm = getSystemService(ShortcutManager::class.java)
+                  if (sm == null || !sm.isRequestPinShortcutSupported) {
+                      Toast.makeText(this, "اللانشر عندك ما يدعم إضافة اختصارات", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  val launch = packageManager.getLaunchIntentForPackage(item.pkg)
+                  if (launch == null) {
+                      Toast.makeText(this, "ما قدرت أفتح هذا التطبيق", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  val bmp = pickedBmp ?: toBmp(item.icon)
+                  val info = ShortcutInfo.Builder(this, "c_" + item.pkg + "_" + System.currentTimeMillis())
+                      .setShortLabel(name)
+                      .setLongLabel(name)
+                      .setIcon(Icon.createWithBitmap(bmp))
+                      .setIntent(launch)
+                      .build()
+                  sm.requestPinShortcut(info, null)
+              }
+          }
+          WD_EOF
+          cat > projclone/app/src/main/res/drawable/ic_fg.xml <<'WD_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#35C2B2" android:pathData="M30,30h22v22h-22z"/>
+              <path android:fillColor="#F2B134" android:pathData="M56,56h22v22h-22z"/>
+              <path android:strokeColor="#FFFFFF" android:strokeWidth="4" android:fillColor="#00000000" android:pathData="M56,30h22v22h-22z"/>
+              <path android:strokeColor="#FFFFFF" android:strokeWidth="4" android:fillColor="#00000000" android:pathData="M30,56h22v22h-22z"/>
+          </vector>
+          WD_EOF
+          cat > projclone/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'WD_EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg"/>
+              <foreground android:drawable="@drawable/ic_fg"/>
+          </adaptive-icon>
+          WD_EOF
+          cat > projclone/app/src/main/res/values/colors.xml <<'WD_EOF'
+          <resources><color name="ic_bg">#0E1B2B</color></resources>
+          WD_EOF
+          cat > projclone/build.gradle.kts <<'WD_EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          WD_EOF
+          cat > projclone/gradle.properties <<'WD_EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          WD_EOF
+          cat > projclone/settings.gradle.kts <<'WD_EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "AppCloner"
+          include(":app")
+          WD_EOF
+      - name: Build
+        working-directory: projclone
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AppCloner-APK
+          path: projclone/app/build/outputs/apk/debug/app-debug.apk
